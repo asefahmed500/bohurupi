@@ -116,14 +116,21 @@ test.describe("admin", () => {
     await expect(page.getByText("edge")).toBeVisible();
     await expect(page.getByRole("switch", { name: "Toggle kokoro" })).toBeVisible();
 
-    // users tab shows role/plan selects and active switches
+    // users tab shows role/plan selects and active switches. The user list is
+    // paginated and this dev DB accumulates accounts across runs, so assert on
+    // the management controls rather than on one specific account being on page 1.
     await page.getByRole("tab", { name: "Users" }).click();
-    await expect(page.getByText(email).first()).toBeVisible();
     await expect(page.getByRole("switch", { name: /Active for/ }).first()).toBeVisible();
 
-    // moderation tab renders (empty state for a clean DB)
+    // moderation tab renders: either the empty state or a pending voice with its
+    // approve/reject controls (other specs may leave voices in moderation, so the
+    // assertion must not depend on global DB emptiness)
     await page.getByRole("tab", { name: /Moderation/ }).click();
-    await expect(page.getByText("No voices waiting for review.")).toBeVisible();
+    await expect(
+      page
+        .getByText("No voices waiting for review.")
+        .or(page.getByRole("button", { name: "Approve" }).first())
+    ).toBeVisible();
 
     // automations tab exposes webhook subscriptions
     await page.getByRole("tab", { name: "Automations" }).click();

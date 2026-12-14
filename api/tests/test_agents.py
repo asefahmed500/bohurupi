@@ -310,3 +310,59 @@ def test_compliance_agent_detects_missing_voice_consent(users_and_client):
     assert r.status_code == 201
     audit_data = r.json()["run"]["result_data"]["audit_voice_consents"]
     assert any(m["name"] == "Unconsented Clone" for m in audit_data["missing_consent"])
+
+
+def test_cancel_and_retry_run(users_and_client):
+    client, admin, _, _, _ = users_and_client
+
+    # An approval-gated run stays active (waiting_approval), so it can be cancelled.
+    r = client.post(
+        "/agents/runs",
+        json={
+            "agent_slug": "operations",
+            "goal": "Escalate overdue tickets older than 12h",
+            "autonomy_mode": "copilot",
+        },
+        headers=_auth_header(admin),
+    )
+    assert r.status_code == 201, r.text
+    run_id = r.json()["run"]["id"]
+    assert r.json()["run"]["status"] == "waiting_approval"
+
+    r_cancel = client.post(f"/agents/runs/{run_id}/cancel", headers=_auth_header(admin))
+    assert r_cancel.status_code == 200, r_cancel.text
+    assert r_cancel.json()["status"] == "cancelled"
+
+    # Retry creates a NEW run from the cancelled one.
+    r_retry = client.post(f"/agents/runs/{run_id}/retry", headers=_auth_header(admin))
+    assert r_retry.status_code == 201, r_retry.text
+    retried = r_retry.json()["run"]
+    assert retried["id"] != run_id
+    assert retried["goal"] == "Escalate overdue tickets older than 12h"
+
+    # Completed runs cannot be retried.
+    r_bad = client.post(f"/agents/runs/{retried['id']}/retry", headers=_auth_header(admin))
+    assert r_bad.status_code == 400
+
+
+def test_rule_trigger_config_is_persisted_and_autonomy_clamped(users_and_client):
+    client, _, regular, _, _ = users_and_client
+    r = client.post(
+        "/agents/rules",
+        json={
+            "name": "On ticket created",
+            "agent_slug": "workflow",
+            "trigger_type": "event",
+            "trigger_config": {"event": "ticket.created"},
+            "goal_template": "Inspect the new ticket",
+            "autonomy_mode": "autonomous",  # above a regular user's ceiling
+        },
+        headers=_auth_header(regular),
+    )
+    assert r.status_code == 201, r.text
+    rule = r.json()
+    assert rule["trigger_config"] == {"event": "ticket.created"}
+    assert rule["autonomy_mode"] == "copilot"  # clamped down, never up
+
+    r_run = client.post(f"/agents/rules/{rule['id']}/run", headers=_auth_header(regular))
+    assert r_run.status_code == 201, r_run.text

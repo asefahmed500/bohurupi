@@ -210,12 +210,27 @@ def cancel_run(
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to cancel this run")
     if run.status in ("completed", "failed", "cancelled"):
         return run
-    run.status = "cancelled"
-    run.finished_at = datetime.now(UTC)
-    session.add(run)
-    session.commit()
-    session.refresh(run)
-    return run
+    # Runtime cancel: audited, expires pending approvals, resolves the parent run.
+    from app.agents.runtime import cancel_run as cancel_run_audited
+
+    return cancel_run_audited(session, run=run, user=user)
+
+
+@router.post("/runs/{run_id}/retry", status_code=201)
+def retry_run(
+    run_id: str,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    from app.agents.runtime import retry_agent_run
+
+    try:
+        retried = retry_agent_run(session, run_id=run_id, user=user)
+    except PermissionError as e:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
+    return _serialize_run_detail(session, retried)
 
 
 def _serialize_run_detail(session: Session, run: AgentRun) -> dict[str, Any]:

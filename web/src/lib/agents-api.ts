@@ -143,6 +143,12 @@ export const listAgentRuns = (limit = 30) =>
 export const getAgentRun = (runId: string) =>
   api<AgentRunDetail>(`/agents/runs/${runId}`);
 
+export const cancelAgentRun = (runId: string) =>
+  api<AgentRun>(`/agents/runs/${runId}/cancel`, { method: "POST" });
+
+export const retryAgentRun = (runId: string) =>
+  api<AgentRunDetail>(`/agents/runs/${runId}/retry`, { method: "POST" });
+
 export const listApprovals = (status = "pending") =>
   api<{ approvals: AgentApproval[] }>(`/agents/approvals?status=${status}`);
 
@@ -166,6 +172,7 @@ export const createAgentRule = (body: {
   name: string;
   agent_slug: string;
   trigger_type: "event" | "schedule" | "manual";
+  trigger_config?: Record<string, unknown>;
   goal_template: string;
   autonomy_mode: AutonomyMode;
 }) =>

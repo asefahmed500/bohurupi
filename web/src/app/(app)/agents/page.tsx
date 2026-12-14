@@ -6,11 +6,14 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  Download,
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Send,
   ShieldCheck,
+  Square,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -41,6 +44,7 @@ import {
   type AgentRun,
   type AgentRunDetail,
   type AutonomyMode,
+  cancelAgentRun,
   createAgentRule,
   createAgentRun,
   decideApproval,
@@ -53,6 +57,7 @@ import {
   listApprovals,
   patchAgent,
   patchAgentRule,
+  retryAgentRun,
   runAgentRule,
 } from "@/lib/agents-api";
 import { useApp } from "@/lib/store";
@@ -81,6 +86,86 @@ function statusVariant(
     default:
       return "outline";
   }
+}
+
+const ACTIVE_RUN_STATUSES = new Set(["queued", "running", "waiting_approval"]);
+
+function downloadText(filename: string, content: string, mime = "text/plain") {
+  const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function runsToCsv(runs: AgentRun[]): string {
+  const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const header = ["id", "agent", "status", "mode", "tokens", "cost_usd", "goal", "created_at"];
+  const rows = runs.map((r) =>
+    [
+      r.id,
+      r.agent_slug,
+      r.status,
+      r.autonomy_mode,
+      r.tokens_used ?? 0,
+      r.cost_usd ?? 0,
+      r.goal,
+      r.created_at,
+    ]
+      .map(esc)
+      .join(",")
+  );
+  return [header.join(","), ...rows].join("\n");
+}
+
+function runToMarkdown(detail: AgentRunDetail): string {
+  const { run, steps, approvals } = detail;
+  const lines = [
+    `# Agent Run Report`,
+    ``,
+    `- Run ID: ${run.id}`,
+    `- Agent: ${run.agent_slug}`,
+    `- Status: ${run.status}`,
+    `- Autonomy: ${run.autonomy_mode}`,
+    `- Mode / Model: ${run.autonomy_mode}`,
+    `- Tokens: ${run.tokens_used ?? 0} ($${(run.cost_usd ?? 0).toFixed(6)})`,
+    `- Goal: ${run.goal}`,
+    `- Intent: ${run.understood_intent}`,
+    `- Created: ${run.created_at}`,
+    `- Finished: ${run.finished_at ?? "in progress"}`,
+    ``,
+    `## Outcome`,
+    ``,
+    run.result_summary || "_No summary produced._",
+    ``,
+    `## Accessed Resources`,
+    ``,
+    ...(run.accessed_resources.length ? run.accessed_resources.map((r) => `- ${r}`) : ["- none"]),
+    ``,
+    `## Execution Trace`,
+    ``,
+    ...steps.map(
+      (s) =>
+        `${s.step_index + 1}. \`${s.tool_name || s.step_type}\` (${s.agent_slug}) — ${s.status}${
+          s.error ? ` — ${s.error}` : ""
+        }`
+    ),
+    ``,
+    `## Approvals`,
+    ``,
+    ...(approvals.length
+      ? approvals.map((a) => `- ${a.tool_name}: ${a.status}${a.decision_note ? ` (${a.decision_note})` : ""}`)
+      : ["- none"]),
+    ``,
+    `## Structured Result`,
+    ``,
+    "```json",
+    JSON.stringify(run.result_data ?? {}, null, 2),
+    "```",
+  ];
+  return lines.join("\n");
 }
 
 export default function AgentsWorkspacePage() {
@@ -112,7 +197,13 @@ export default function AgentsWorkspacePage() {
   const [ruleTrigger, setRuleTrigger] = React.useState<"event" | "schedule" | "manual">(
     "schedule"
   );
+  const [ruleEvent, setRuleEvent] = React.useState("ticket.created");
+  const [ruleInterval, setRuleInterval] = React.useState(60);
   const [ruleGoal, setRuleGoal] = React.useState("");
+
+  // Executions filtering
+  const [runQuery, setRunQuery] = React.useState("");
+  const [runStatusFilter, setRunStatusFilter] = React.useState("all");
 
   const refreshAll = React.useCallback(async () => {
     setLoading(true);
@@ -207,11 +298,18 @@ export default function AgentsWorkspacePage() {
   async function handleCreateRule(e: React.FormEvent) {
     e.preventDefault();
     if (!ruleName.trim() || !ruleGoal.trim()) return;
+    const triggerConfig =
+      ruleTrigger === "event"
+        ? { event: ruleEvent }
+        : ruleTrigger === "schedule"
+          ? { interval_minutes: ruleInterval }
+          : {};
     try {
       await createAgentRule({
         name: ruleName.trim(),
         agent_slug: ruleAgent,
         trigger_type: ruleTrigger,
+        trigger_config: triggerConfig,
         goal_template: ruleGoal.trim(),
         autonomy_mode: "supervised",
       });
@@ -223,6 +321,39 @@ export default function AgentsWorkspacePage() {
       toast.error(err instanceof Error ? err.message : "Could not create rule");
     }
   }
+
+  async function handleCancelRun(runId: string) {
+    try {
+      await cancelAgentRun(runId);
+      toast.success("Run cancelled");
+      await refreshAll();
+      if (selectedRun?.run.id === runId) setSelectedRun(await getAgentRun(runId));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Cancel failed");
+    }
+  }
+
+  async function handleRetryRun(runId: string) {
+    try {
+      const detail = await retryAgentRun(runId);
+      setSelectedRun(detail);
+      toast.success(`Retried as new run (${detail.run.status})`);
+      await refreshAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Retry failed");
+    }
+  }
+
+  const visibleRuns = runs.filter((r) => {
+    if (runStatusFilter !== "all" && r.status !== runStatusFilter) return false;
+    const q = runQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      r.goal.toLowerCase().includes(q) ||
+      r.agent_slug.toLowerCase().includes(q) ||
+      r.id.toLowerCase().includes(q)
+    );
+  });
 
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
 
@@ -384,12 +515,53 @@ export default function AgentsWorkspacePage() {
                     {selectedRun.run.status}
                   </Badge>
                 </div>
-                <span className="text-xs text-muted-foreground font-mono">
-                  {selectedRun.run.id.slice(0, 12)} · {selectedRun.run.autonomy_mode}
-                  {selectedRun.run.tokens_used
-                    ? ` · ${selectedRun.run.tokens_used} tok ($${(selectedRun.run.cost_usd ?? 0).toFixed(5)})`
-                    : ""}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-muted-foreground font-mono">
+                    {selectedRun.run.id.slice(0, 12)} · {selectedRun.run.autonomy_mode}
+                    {selectedRun.run.tokens_used
+                      ? ` · ${selectedRun.run.tokens_used} tok ($${(selectedRun.run.cost_usd ?? 0).toFixed(5)})`
+                      : ""}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs"
+                    aria-label="Download run report"
+                    onClick={() =>
+                      downloadText(
+                        `agent-run-${selectedRun.run.id.slice(0, 8)}.md`,
+                        runToMarkdown(selectedRun),
+                        "text/markdown"
+                      )
+                    }
+                  >
+                    <Download className="size-3" />
+                    Report
+                  </Button>
+                  {ACTIVE_RUN_STATUSES.has(selectedRun.run.status) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => handleCancelRun(selectedRun.run.id)}
+                    >
+                      <Square className="size-3" />
+                      Cancel
+                    </Button>
+                  )}
+                  {(selectedRun.run.status === "failed" ||
+                    selectedRun.run.status === "cancelled") && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => handleRetryRun(selectedRun.run.id)}
+                    >
+                      <RotateCcw className="size-3" />
+                      Retry
+                    </Button>
+                  )}
+                </div>
               </div>
 
               {selectedRun.run.error && (
@@ -488,6 +660,46 @@ export default function AgentsWorkspacePage() {
           )}
 
           <div className="border bg-card">
+            <div className="flex flex-wrap items-center gap-2 border-b p-2">
+              <Input
+                aria-label="Search executions"
+                placeholder="Search by goal, agent, or run id..."
+                value={runQuery}
+                onChange={(e) => setRunQuery(e.target.value)}
+                className="h-8 max-w-xs text-xs"
+              />
+              <select
+                aria-label="Filter by status"
+                value={runStatusFilter}
+                onChange={(e) => setRunStatusFilter(e.target.value)}
+                className="h-8 border bg-background px-2 text-xs"
+              >
+                <option value="all">All statuses</option>
+                {["completed", "waiting_approval", "running", "queued", "failed", "cancelled"].map(
+                  (s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  )
+                )}
+              </select>
+              <span className="text-xs text-muted-foreground">
+                {visibleRuns.length} / {runs.length}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto h-8 text-xs"
+                aria-label="Export executions CSV"
+                disabled={visibleRuns.length === 0}
+                onClick={() =>
+                  downloadText("agent-runs.csv", runsToCsv(visibleRuns), "text/csv")
+                }
+              >
+                <Download className="size-3" />
+                Export CSV
+              </Button>
+            </div>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -499,14 +711,16 @@ export default function AgentsWorkspacePage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {runs.length === 0 ? (
+                {visibleRuns.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={5} className="text-center text-xs text-muted-foreground py-8">
-                      No agent executions yet. Issue a request above to start.
+                      {runs.length === 0
+                        ? "No agent executions yet. Issue a request above to start."
+                        : "No executions match the current filter."}
                     </TableCell>
                   </TableRow>
                 ) : (
-                  runs.map((r) => (
+                  visibleRuns.map((r) => (
                     <TableRow key={r.id}>
                       <TableCell className="font-mono text-xs">{r.agent_slug}</TableCell>
                       <TableCell className="max-w-md truncate text-xs">{r.goal}</TableCell>
@@ -515,13 +729,35 @@ export default function AgentsWorkspacePage() {
                         <Badge variant={statusVariant(r.status)}>{r.status}</Badge>
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleInspectRun(r.id)}
-                        >
-                          Inspect
-                        </Button>
+                        <div className="flex justify-end gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleInspectRun(r.id)}
+                          >
+                            Inspect
+                          </Button>
+                          {ACTIVE_RUN_STATUSES.has(r.status) && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Cancel run ${r.id.slice(0, 8)}`}
+                              onClick={() => handleCancelRun(r.id)}
+                            >
+                              <Square className="size-3" />
+                            </Button>
+                          )}
+                          {(r.status === "failed" || r.status === "cancelled") && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Retry run ${r.id.slice(0, 8)}`}
+                              onClick={() => handleRetryRun(r.id)}
+                            >
+                              <RotateCcw className="size-3" />
+                            </Button>
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))
@@ -638,39 +874,75 @@ export default function AgentsWorkspacePage() {
 
         {/* Tab 4: Automation Rules */}
         <TabsContent value="rules" className="mt-4 space-y-4">
-          <form onSubmit={handleCreateRule} className="border bg-card p-4 grid gap-3 md:grid-cols-4">
-            <Input
-              placeholder="Rule name (e.g. Hourly Ticket Check)"
-              value={ruleName}
-              onChange={(e) => setRuleName(e.target.value)}
-            />
-            <select
-              aria-label="Rule agent"
-              value={ruleAgent}
-              onChange={(e) => setRuleAgent(e.target.value)}
-              className="h-9 border bg-background px-2 text-xs"
-            >
-              {agents.map((a) => (
-                <option key={a.slug} value={a.slug}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Trigger type"
-              value={ruleTrigger}
-              onChange={(e) =>
-                setRuleTrigger(e.target.value as "event" | "schedule" | "manual")
-              }
-              className="h-9 border bg-background px-2 text-xs"
-            >
-              <option value="schedule">Scheduled (Hourly Worker)</option>
-              <option value="event">Event-driven</option>
-              <option value="manual">Manual</option>
-            </select>
+          <form onSubmit={handleCreateRule} className="border bg-card p-4 space-y-3">
+            <div className="grid gap-3 md:grid-cols-4">
+              <Input
+                placeholder="Rule name (e.g. Hourly Ticket Check)"
+                value={ruleName}
+                onChange={(e) => setRuleName(e.target.value)}
+              />
+              <select
+                aria-label="Rule agent"
+                value={ruleAgent}
+                onChange={(e) => setRuleAgent(e.target.value)}
+                className="h-9 border bg-background px-2 text-xs"
+              >
+                {agents.map((a) => (
+                  <option key={a.slug} value={a.slug}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Trigger type"
+                value={ruleTrigger}
+                onChange={(e) =>
+                  setRuleTrigger(e.target.value as "event" | "schedule" | "manual")
+                }
+                className="h-9 border bg-background px-2 text-xs"
+              >
+                <option value="schedule">Scheduled (worker interval)</option>
+                <option value="event">Event-driven</option>
+                <option value="manual">Manual</option>
+              </select>
+              {ruleTrigger === "event" ? (
+                <select
+                  aria-label="Trigger event"
+                  value={ruleEvent}
+                  onChange={(e) => setRuleEvent(e.target.value)}
+                  className="h-9 border bg-background px-2 text-xs"
+                >
+                  {[
+                    "ticket.created",
+                    "message.created",
+                    "voice.trained",
+                    "voice.moderated",
+                    "conversation.deleted",
+                  ].map((ev) => (
+                    <option key={ev} value={ev}>
+                      on {ev}
+                    </option>
+                  ))}
+                </select>
+              ) : ruleTrigger === "schedule" ? (
+                <Input
+                  aria-label="Interval minutes"
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={ruleInterval}
+                  onChange={(e) => setRuleInterval(Math.max(1, Number(e.target.value) || 60))}
+                  placeholder="Every N minutes"
+                />
+              ) : (
+                <div className="flex items-center text-xs text-muted-foreground">
+                  Manual runs only
+                </div>
+              )}
+            </div>
             <div className="flex gap-2">
               <Input
-                placeholder="Goal template"
+                placeholder="Goal template (e.g. Escalate overdue tickets older than 24h)"
                 value={ruleGoal}
                 onChange={(e) => setRuleGoal(e.target.value)}
               />
@@ -689,7 +961,7 @@ export default function AgentsWorkspacePage() {
                   <TableHead>Trigger</TableHead>
                   <TableHead>Goal</TableHead>
                   <TableHead>Active</TableHead>
-                  <TableHead className="text-right">Delete</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -706,6 +978,13 @@ export default function AgentsWorkspacePage() {
                       <TableCell className="font-mono text-xs">{r.agent_slug}</TableCell>
                       <TableCell className="text-xs">
                         <Badge variant="outline">{r.trigger_type}</Badge>
+                        <span className="ml-1.5 text-muted-foreground">
+                          {r.trigger_config?.event
+                            ? `on ${String(r.trigger_config.event)}`
+                            : r.trigger_config?.interval_minutes
+                              ? `every ${String(r.trigger_config.interval_minutes)}m`
+                              : ""}
+                        </span>
                       </TableCell>
                       <TableCell className="text-xs max-w-xs truncate">{r.goal_template}</TableCell>
                       <TableCell>
