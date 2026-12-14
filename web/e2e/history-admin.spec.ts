@@ -110,6 +110,12 @@ test.describe("admin", () => {
     // overview stat cards render
     await expect(page.getByText("TTS minutes (30d)")).toBeVisible({ timeout: 20_000 });
 
+    // real Excel export of usage data
+    const xlsxPromise = page.waitForEvent("download");
+    await page.getByLabel("Export usage Excel").click();
+    const xlsx = await xlsxPromise;
+    expect(xlsx.suggestedFilename()).toBe("bohurupi-usage-30d.xlsx");
+
     // engines tab lists kokoro + edge with toggles
     await page.getByRole("tab", { name: "Engines" }).click();
     await expect(page.getByText("kokoro")).toBeVisible();

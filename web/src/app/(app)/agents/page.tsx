@@ -60,6 +60,7 @@ import {
   retryAgentRun,
   runAgentRule,
 } from "@/lib/agents-api";
+import { downloadAuthenticatedFile } from "@/lib/api";
 import { useApp } from "@/lib/store";
 
 function statusVariant(
@@ -533,6 +534,25 @@ export default function AgentsWorkspacePage() {
                       ? ` · ${selectedRun.run.tokens_used} tok ($${(selectedRun.run.cost_usd ?? 0).toFixed(5)})`
                       : ""}
                   </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs"
+                    aria-label="Download run PDF"
+                    onClick={async () => {
+                      try {
+                        await downloadAuthenticatedFile(
+                          `/reports/agent-runs/${selectedRun.run.id}.pdf`,
+                          `agent-run-${selectedRun.run.id.slice(0, 8)}.pdf`
+                        );
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : "PDF export failed");
+                      }
+                    }}
+                  >
+                    <Download className="size-3" />
+                    PDF
+                  </Button>
                   <Button
                     variant="outline"
                     size="sm"

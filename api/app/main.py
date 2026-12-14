@@ -10,7 +10,20 @@ from starlette.datastructures import MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.api import admin, agents, audio, auth, automation, chat, meta, stt, support, voices, ws
+from app.api import (
+    admin,
+    agents,
+    audio,
+    auth,
+    automation,
+    chat,
+    meta,
+    reports,
+    stt,
+    support,
+    voices,
+    ws,
+)
 from app.config import settings
 from app.mcp_server import create_mcp_server
 from app.security import assert_security_config
@@ -214,6 +227,7 @@ def create_app() -> FastAPI:
     app.include_router(support.router)
     app.include_router(automation.router)
     app.include_router(agents.router)
+    app.include_router(reports.router)
     app.include_router(ws.router)
 
     if settings.mcp_api_key:

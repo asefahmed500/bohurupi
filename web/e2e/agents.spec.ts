@@ -123,6 +123,12 @@ test.describe("AI Agents Workspace E2E", () => {
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/^agent-run-.*\.md$/);
 
+    // PDF report is generated server-side and downloaded as a real .pdf.
+    const pdfPromise = page.waitForEvent("download");
+    await page.getByLabel("Download run PDF").click();
+    const pdf = await pdfPromise;
+    expect(pdf.suggestedFilename()).toMatch(/^agent-run-.*\.pdf$/);
+
     // CSV export of the filtered executions.
     const csvPromise = page.waitForEvent("download");
     await page.getByLabel("Export executions CSV").click();

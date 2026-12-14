@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { Trash2 } from "lucide-react";
+import { Download, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -15,6 +15,7 @@ import {
   createBusiness,
   createWebhook,
   deleteWebhook,
+  downloadAuthenticatedFile,
   listWebhooks,
   testWebhook,
   patchTicket,
@@ -230,6 +231,30 @@ export default function AdminPage() {
                 </CardContent>
               </Card>
             ))}
+          </div>
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+              Usage · last 30 days
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="Export usage Excel"
+              onClick={async () => {
+                try {
+                  await downloadAuthenticatedFile(
+                    "/reports/usage.xlsx?days=30",
+                    "bohurupi-usage-30d.xlsx"
+                  );
+                  toast.success("Usage workbook downloaded");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Export failed");
+                }
+              }}
+            >
+              <Download className="size-3.5" />
+              Export Excel
+            </Button>
           </div>
           <UsageChart data={chartData} />
         </div>

@@ -254,6 +254,24 @@ export async function downloadAudio(id: string, name: string) {
   URL.revokeObjectURL(url);
 }
 
+/** Fetch an authenticated document (PDF/XLSX) and save it with the server-provided name. */
+export async function downloadAuthenticatedFile(path: string, fallbackName: string) {
+  const tokens = loadTokens();
+  const res = await fetch(`${API_URL}${path}`, {
+    headers: tokens ? { Authorization: `Bearer ${tokens.access_token}` } : {},
+  });
+  if (!res.ok) throw new ApiError(res.status, "Download failed");
+  const blob = await res.blob();
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const match = /filename="?([^";]+)"?/.exec(disposition);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = match?.[1] ?? fallbackName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 // ---- stt ----
 
 export async function transcribe(file: Blob, language?: string) {
