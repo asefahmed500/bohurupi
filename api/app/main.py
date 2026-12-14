@@ -10,7 +10,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.api import admin, audio, auth, automation, chat, meta, stt, support, voices, ws
+from app.api import admin, agents, audio, auth, automation, chat, meta, stt, support, voices, ws
 from app.config import settings
 from app.mcp_server import create_mcp_server
 from app.security import assert_security_config
@@ -90,6 +90,18 @@ async def lifespan(app: FastAPI):
     from app.services.conversation_cleanup import cleanup_expired_conversations
 
     cleanup_expired_conversations()
+    _recover_agent_platform()
+    from sqlmodel import Session as _Session
+
+    from app.agents.runtime import recover_interrupted_runs
+    from app.db.session import engine as _engine
+
+    with _Session(_engine) as _s:
+        recovered = recover_interrupted_runs(_s)
+        if recovered:
+            logging.getLogger("bohurupi.api").warning(
+                "Recovered %s interrupted agent runs", recovered
+            )
     # warm Kokoro in the background (model download/load must not block boot)
     registry = get_registry()
     for engine in registry.engines:
@@ -138,6 +150,29 @@ def _cleanup_stale_previews() -> None:
         logging.getLogger("bohurupi.api").exception("Preview cleanup failed")
 
 
+def _recover_agent_platform() -> None:
+    """Ensure default specialized agents exist and recover interrupted runs on startup."""
+    from sqlmodel import Session
+
+    from app.agents.registry import ensure_default_agents
+    from app.agents.runtime import expire_stale_approvals, recover_interrupted_runs
+    from app.db.session import engine
+
+    try:
+        with Session(engine) as session:
+            ensure_default_agents(session)
+            recovered = recover_interrupted_runs(session)
+            expired = expire_stale_approvals(session)
+            if recovered or expired:
+                logging.getLogger("bohurupi.api").info(
+                    "Agent startup recovery: %s interrupted run(s), %s expired approval(s)",
+                    recovered,
+                    expired,
+                )
+    except Exception:  # pragma: no cover - recovery must never block boot
+        logging.getLogger("bohurupi.api").exception("Agent platform startup recovery failed")
+
+
 def create_app() -> FastAPI:
     assert_security_config()
     _setup_logging()
@@ -178,6 +213,7 @@ def create_app() -> FastAPI:
     app.include_router(admin.router)
     app.include_router(support.router)
     app.include_router(automation.router)
+    app.include_router(agents.router)
     app.include_router(ws.router)
 
     if settings.mcp_api_key:

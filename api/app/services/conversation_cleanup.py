@@ -49,16 +49,23 @@ def clear_user_history(session: Session, user_id: str) -> int:
     return len(convs)
 
 
-def cleanup_expired_conversations() -> int:
+def cleanup_expired_conversations(session: Session | None = None) -> int:
     """Delete conversations older than CHAT_RETENTION_DAYS (0 disables)."""
     days = settings.chat_retention_days
     if days <= 0:
         return 0
     cutoff = datetime.now(UTC) - timedelta(days=days)
-    with Session(engine) as session:
+    if session is not None:
         expired = session.exec(
             select(Conversation).where(Conversation.updated_at < cutoff)  # type: ignore[operator]
         ).all()
         for conv in expired:
             delete_conversation_cascade(session, conv)
+        return len(expired)
+    with Session(engine) as s:
+        expired = s.exec(
+            select(Conversation).where(Conversation.updated_at < cutoff)  # type: ignore[operator]
+        ).all()
+        for conv in expired:
+            delete_conversation_cascade(s, conv)
         return len(expired)

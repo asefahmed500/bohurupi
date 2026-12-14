@@ -51,8 +51,64 @@ def get_session():
 def init_db() -> None:
     """Create tables (dev fast-path; Alembic owns schema in prod) and seed presets."""
     SQLModel.metadata.create_all(engine)
+    _ensure_agent_columns()
     _seed_preset_voices()
     _seed_demo_user()
+
+
+def _ensure_agent_columns() -> None:
+    """Dev fast-path for SQLite databases created before the agent platform landed.
+
+    `create_all` never alters existing tables, so additive columns and the
+    audit-sequence index are backfilled here. Alembic owns the same changes in
+    deployments that run migrations (d4e1f8a9b3c5).
+    """
+    from sqlalchemy import Index
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy import text as sa_text
+
+    try:
+        insp = sa_inspect(engine)
+        tables = set(insp.get_table_names())
+        with engine.begin() as conn:
+            if "agentrun" in tables:
+                cols = {c["name"] for c in insp.get_columns("agentrun")}
+                if "shared_context" not in cols:
+                    conn.execute(sa_text("ALTER TABLE agentrun ADD COLUMN shared_context JSON"))
+                if "model_used" not in cols:
+                    conn.execute(sa_text("ALTER TABLE agentrun ADD COLUMN model_used VARCHAR"))
+            if "agentauditevent" in tables:
+                cols = {c["name"] for c in insp.get_columns("agentauditevent")}
+                if "seq" not in cols:
+                    conn.execute(
+                        sa_text(
+                            "ALTER TABLE agentauditevent ADD COLUMN seq INTEGER NOT NULL DEFAULT 0"
+                        )
+                    )
+                # seq sits OUTSIDE the event hash (audit._compute_hash ignores it): it only
+                # fixes verification order. Renumber to match chain order (created_at) so
+                # legacy seq=0 rows and partially-numbered rows can never interleave.
+                rows = conn.execute(
+                    sa_text("SELECT id, seq FROM agentauditevent ORDER BY created_at ASC, id ASC")
+                ).fetchall()
+                expected = list(range(1, len(rows) + 1))
+                actual = [int(seq or 0) for (_id, seq) in rows]
+                if actual != expected:
+                    existing = {ix["name"]: ix for ix in insp.get_indexes("agentauditevent")}
+                    if "ix_agentauditevent_seq" in existing:
+                        conn.execute(sa_text("DROP INDEX ix_agentauditevent_seq"))
+                    for idx, (row_id, _seq) in enumerate(rows, start=1):
+                        conn.execute(
+                            sa_text("UPDATE agentauditevent SET seq = :seq WHERE id = :id"),
+                            {"seq": idx, "id": row_id},
+                        )
+                from app.db.models import AgentAuditEvent
+
+                Index(
+                    "ix_agentauditevent_seq", AgentAuditEvent.__table__.c.seq, unique=True
+                ).create(bind=conn, checkfirst=True)
+    except Exception:  # pragma: no cover - defensive dev helper
+        logger.warning("Agent schema backfill skipped", exc_info=True)
 
 
 def _seed_demo_user() -> None:

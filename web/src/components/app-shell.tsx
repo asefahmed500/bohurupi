@@ -17,6 +17,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AudioLines,
+  Bot,
   Clock,
   LifeBuoy,
   MessageCircle,
@@ -51,6 +52,7 @@ import {
 
 const NAV = [
   { href: "/chat", label: "Chat", icon: MessageCircle },
+  { href: "/agents", label: "Agents", icon: Bot },
   { href: "/support", label: "Support", icon: LifeBuoy },
   { href: "/voices", label: "Voices", icon: Mic },
   { href: "/studio", label: "Studio", icon: AudioLines },
