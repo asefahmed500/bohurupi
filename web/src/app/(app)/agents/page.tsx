@@ -206,7 +206,6 @@ export default function AgentsWorkspacePage() {
   const [runStatusFilter, setRunStatusFilter] = React.useState("all");
 
   const refreshAll = React.useCallback(async () => {
-    setLoading(true);
     try {
       const [aRes, rRes, apRes, ruRes, auRes] = await Promise.all([
         listAgents(),
@@ -229,7 +228,11 @@ export default function AgentsWorkspacePage() {
   }, [isAdmin]);
 
   React.useEffect(() => {
-    refreshAll();
+    // refreshAll only updates state AFTER its first await (Promise.all), so this
+    // is not a synchronous setState in an effect; the rule can't see past the
+    // async boundary. One targeted suppression instead of cascading-render churn.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void refreshAll();
   }, [refreshAll]);
 
   async function handleRunSubmit(e: React.FormEvent) {
@@ -375,7 +378,15 @@ export default function AgentsWorkspacePage() {
               {pendingApprovals.length === 1 ? "" : "s"}
             </Badge>
           )}
-          <Button variant="outline" size="sm" onClick={refreshAll} disabled={loading}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setLoading(true);
+              void refreshAll();
+            }}
+            disabled={loading}
+          >
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </Button>

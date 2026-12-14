@@ -13,8 +13,8 @@ test.describe("voices library", () => {
   });
 
   test("presets load with filters and search", async ({ page }) => {
-    // many preset cards render
-    await expect(page.getByText("Kokoro · Heart (F)").first()).toBeVisible({ timeout: 20_000 });
+    // many preset cards render (the library is large; allow for a cold API under load)
+    await expect(page.getByText("Kokoro · Heart (F)").first()).toBeVisible({ timeout: 30_000 });
     const cards = page.locator(".grid > *");
     await expect(cards.first()).toBeVisible();
 
@@ -25,7 +25,7 @@ test.describe("voices library", () => {
 
     // search by name
     await page.getByLabel("Search voices").fill("Heart");
-    await expect(page.getByText("Kokoro · Heart (F)")).toBeVisible();
+    await expect(page.getByText("Kokoro · Heart (F)").first()).toBeVisible();
   });
 
   test("language filter shows only bangla voices", async ({ page }) => {
